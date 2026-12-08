@@ -9,6 +9,23 @@
 #include "../../../include/secp256k1_dleag_bls.h"
 #include "../../unit_test.h"
 
+/* Verify a proof of any length with the module's generators and no msg32 */
+static int dbls_test_verify(const secp256k1_context *ctx, const unsigned char *proof, size_t proof_len, size_t n_bits) {
+    return secp256k1_dleag_bls_verify(ctx, proof, proof_len, n_bits,
+                                      &secp256k1_generator_const_g, &secp256k1_generator_const_h,
+                                      secp256k1_bls_gen_a, secp256k1_bls_gen_b, NULL);
+}
+
+/* The ECDSA unblinding signature as prove makes it: recoverable sign, compact serialize */
+static int dbls_ecdsa_sign_gen(const secp256k1_context *ctx, unsigned char *sig64, const unsigned char *msg32,
+                               const unsigned char *seckey, const secp256k1_generator *gen) {
+    secp256k1_ecdsa_recoverable_signature sig;
+    int rec = -1, ret;
+    ret = secp256k1_ecdsa_sign_recoverable_gen(ctx, &sig, msg32, seckey, NULL, NULL, gen);
+    CHECK(secp256k1_ecdsa_recoverable_signature_serialize_compact(ctx, sig64, &rec, &sig) == 1);
+    return ret;
+}
+
 static void test_dbls_proof_size(void) {
     /* header: secp pk + G1 pk + ECDSA + Schnorr-G1 */
     const size_t hdr = 33 + 48 + 64 + 80;
@@ -17,13 +34,12 @@ static void test_dbls_proof_size(void) {
 
     CHECK(hdr == 225);
     CHECK(per_bit == 209);
-    CHECK(dbls_proof_size(1) == hdr + 64 + per_bit);
-    CHECK(dbls_proof_size(252) == hdr + 64 + 252 * per_bit);
-    CHECK(dbls_proof_size(252) == 52957);
-    CHECK(secp256k1_bls_dleag_size(1) == dbls_proof_size(1));
+    CHECK(secp256k1_bls_dleag_size(1) == hdr + 64 + per_bit);
+    CHECK(secp256k1_bls_dleag_size(252) == hdr + 64 + 252 * per_bit);
+    CHECK(secp256k1_bls_dleag_size(252) == 52957);
     CHECK(secp256k1_bls_dleag_size(252) == 52957);
 
-    /* prove accepts a buffer of exactly dbls_proof_size bytes and rejects one byte less. */
+    /* prove accepts a buffer of exactly secp256k1_bls_dleag_size bytes and rejects one byte less. */
     {
         unsigned char key[32], nonce[32];
         unsigned char proof[52957];
@@ -33,13 +49,13 @@ static void test_dbls_proof_size(void) {
         key[0] = (key[0] & 0x0f) | 0x08;   /* 2^251 <= key < 2^252: fits 252 bits, passes x >= 2^16 */
         testrand256(nonce);
 
-        len = dbls_proof_size(252) - 1;
-        CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key, 252, nonce) == 0);
-        CHECK(len == dbls_proof_size(252) - 1);   /* untouched on failure */
+        len = secp256k1_bls_dleag_size(252) - 1;
+        CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key, 252, nonce, NULL) == 0);
+        CHECK(len == secp256k1_bls_dleag_size(252) - 1);   /* untouched on failure */
 
-        len = dbls_proof_size(252);
-        CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key, 252, nonce) == 1);
-        CHECK(len == dbls_proof_size(252));
+        len = secp256k1_bls_dleag_size(252);
+        CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key, 252, nonce, NULL) == 1);
+        CHECK(len == secp256k1_bls_dleag_size(252));
     }
 }
 
@@ -63,30 +79,30 @@ static void test_dbls_dleag_hash(void) {
     secp256k1_sha256_initialize(&h);
     secp256k1_sha256_write(hash_ctx, &h, buf, sizeof(buf));
     secp256k1_sha256_finalize(hash_ctx, &h, exp);
-    dbls_dleag_hash(out, hash_ctx, pre, bJ, 33, bK, 48, 0x01020304, 0x0a0b0c0d);
+    dleag_bls_hash(out, hash_ctx, pre, bJ, 33, bK, 48, 0x01020304, 0x0a0b0c0d);
     CHECK(secp256k1_memcmp_var(out, exp, 32) == 0);
 
     /* 2. len_k is honoured: hashing 32 of the 48 bytes gives a different result. */
-    dbls_dleag_hash(tmp, hash_ctx, pre, bJ, 33, bK, 32, 0x01020304, 0x0a0b0c0d);
+    dleag_bls_hash(tmp, hash_ctx, pre, bJ, 33, bK, 32, 0x01020304, 0x0a0b0c0d);
     CHECK(secp256k1_memcmp_var(out, tmp, 32) != 0);
 
     /* 3. Ring index i and slot j each change the output. */
-    dbls_dleag_hash(tmp, hash_ctx, pre, bJ, 33, bK, 48, 0x01020305, 0x0a0b0c0d);
+    dleag_bls_hash(tmp, hash_ctx, pre, bJ, 33, bK, 48, 0x01020305, 0x0a0b0c0d);
     CHECK(secp256k1_memcmp_var(out, tmp, 32) != 0);
-    dbls_dleag_hash(tmp, hash_ctx, pre, bJ, 33, bK, 48, 0x01020304, 0x0a0b0c0e);
+    dleag_bls_hash(tmp, hash_ctx, pre, bJ, 33, bK, 48, 0x01020304, 0x0a0b0c0e);
     CHECK(secp256k1_memcmp_var(out, tmp, 32) != 0);
 
     /* 4. Tampering: flipping one random bit in any input changes the output. */
     {
         unsigned char pre2[32], bJ2[33], bK2[48];
         memcpy(pre2, pre, 32); testrand_flip(pre2, 32);
-        dbls_dleag_hash(tmp, hash_ctx, pre2, bJ, 33, bK, 48, 0x01020304, 0x0a0b0c0d);
+        dleag_bls_hash(tmp, hash_ctx, pre2, bJ, 33, bK, 48, 0x01020304, 0x0a0b0c0d);
         CHECK(secp256k1_memcmp_var(out, tmp, 32) != 0);
         memcpy(bJ2, bJ, 33); testrand_flip(bJ2, 33);
-        dbls_dleag_hash(tmp, hash_ctx, pre, bJ2, 33, bK, 48, 0x01020304, 0x0a0b0c0d);
+        dleag_bls_hash(tmp, hash_ctx, pre, bJ2, 33, bK, 48, 0x01020304, 0x0a0b0c0d);
         CHECK(secp256k1_memcmp_var(out, tmp, 32) != 0);
         memcpy(bK2, bK, 48); testrand_flip(bK2, 48);
-        dbls_dleag_hash(tmp, hash_ctx, pre, bJ, 33, bK2, 48, 0x01020304, 0x0a0b0c0d);
+        dleag_bls_hash(tmp, hash_ctx, pre, bJ, 33, bK2, 48, 0x01020304, 0x0a0b0c0d);
         CHECK(secp256k1_memcmp_var(out, tmp, 32) != 0);
     }
 }
@@ -117,62 +133,61 @@ static void test_dbls_hash_to_scalar(void) {
 
     /* secp 1. Valid input (< n, non-zero) maps through unchanged. */
     testrand256(in); in[0] &= 0x7f;
-    CHECK(dbls_hash_sc_secp256k1(&ss, hash_ctx, in) == 1);
+    CHECK(hash_sc_secp256k1(&ss, hash_ctx, in) == 1);
     secp256k1_scalar_set_b32(&ss_exp, in, &overflow);
     CHECK(!overflow && secp256k1_scalar_eq(&ss, &ss_exp));
 
     /* secp 2. Invalid inputs (== n, == 0) are rehashed once: result = SHA256(in). */
     dbls_test_sha256(h, dbls_secp_order_be);
-    CHECK(dbls_hash_sc_secp256k1(&ss, hash_ctx, dbls_secp_order_be) == 1);
+    CHECK(hash_sc_secp256k1(&ss, hash_ctx, dbls_secp_order_be) == 1);
     secp256k1_scalar_set_b32(&ss_exp, h, &overflow);
     CHECK(!overflow && secp256k1_scalar_eq(&ss, &ss_exp));
     dbls_test_sha256(h, zero);
-    CHECK(dbls_hash_sc_secp256k1(&ss, hash_ctx, zero) == 1);
+    CHECK(hash_sc_secp256k1(&ss, hash_ctx, zero) == 1);
     secp256k1_scalar_set_b32(&ss_exp, h, &overflow);
     CHECK(!overflow && secp256k1_scalar_eq(&ss, &ss_exp));
 
     /* bls 1. Valid input (< 2^254 < r, non-zero) maps through unchanged. */
     testrand256(in); in[0] &= 0x3f;
-    dbls_bls_hash_to_scalar(hash_ctx, &bs, in);
+    CHECK(hash_sc_bls(&bs, hash_ctx, in) == 1);
     CHECK(secp256k1_bls_scalar_set_b32(&bs_exp, in) == 1);
     CHECK(bls_sc_eq(&bs, &bs_exp));
 
     /* bls 2. Top bit set: it is cleared, then the value is accepted without rehash. */
     memcpy(in2, in, 32); in2[0] |= 0x80;
-    dbls_bls_hash_to_scalar(hash_ctx, &bs2, in2);
+    CHECK(hash_sc_bls(&bs2, hash_ctx, in2) == 1);
     CHECK(bls_sc_eq(&bs2, &bs_exp));
 
-    /* bls 3. Invalid inputs (== r, == 0) are rehashed once: result = SHA256(in) with top bit cleared. */
+    /* bls 3. An invalid input (== r) is rehashed once: result = SHA256(in) with top bit cleared.
+     *        Zero is kept, as hash_sc_ed25519 keeps it. */
     dbls_test_sha256(h, bls_fr_order_be); h[0] &= 0x7f;
-    dbls_bls_hash_to_scalar(hash_ctx, &bs, bls_fr_order_be);
+    CHECK(hash_sc_bls(&bs, hash_ctx, bls_fr_order_be) == 1);
     CHECK(secp256k1_bls_scalar_set_b32(&bs_exp, h) == 1);
     CHECK(bls_sc_eq(&bs, &bs_exp));
-    dbls_test_sha256(h, zero); h[0] &= 0x7f;
-    dbls_bls_hash_to_scalar(hash_ctx, &bs, zero);
-    CHECK(secp256k1_bls_scalar_set_b32(&bs_exp, h) == 1);
-    CHECK(bls_sc_eq(&bs, &bs_exp));
+    CHECK(hash_sc_bls(&bs, hash_ctx, zero) == 1);
+    CHECK(secp256k1_bls_scalar_is_zero(&bs));
 
     /* 4. Deterministic, and flipping any one of bits 0..254 changes both scalars. */
     testrand256(in);
-    CHECK(dbls_hash_sc_secp256k1(&ss, hash_ctx, in) == 1);
-    CHECK(dbls_hash_sc_secp256k1(&ss2, hash_ctx, in) == 1);
+    CHECK(hash_sc_secp256k1(&ss, hash_ctx, in) == 1);
+    CHECK(hash_sc_secp256k1(&ss2, hash_ctx, in) == 1);
     CHECK(secp256k1_scalar_eq(&ss, &ss2));
-    dbls_bls_hash_to_scalar(hash_ctx, &bs, in);
-    dbls_bls_hash_to_scalar(hash_ctx, &bs2, in);
+    CHECK(hash_sc_bls(&bs, hash_ctx, in) == 1);
+    CHECK(hash_sc_bls(&bs2, hash_ctx, in) == 1);
     CHECK(bls_sc_eq(&bs, &bs2));
 
     k = testrand_int(255);
     memcpy(in2, in, 32);
     in2[31 - k / 8] ^= (unsigned char)(1 << (k % 8));
-    CHECK(dbls_hash_sc_secp256k1(&ss2, hash_ctx, in2) == 1);
+    CHECK(hash_sc_secp256k1(&ss2, hash_ctx, in2) == 1);
     CHECK(!secp256k1_scalar_eq(&ss, &ss2));
-    dbls_bls_hash_to_scalar(hash_ctx, &bs2, in2);
+    CHECK(hash_sc_bls(&bs2, hash_ctx, in2) == 1);
     CHECK(!bls_sc_eq(&bs, &bs2));
 
     /* 5. bls only: bit 255 is masked away, so flipping it does NOT change the BLS scalar. */
     memcpy(in2, in, 32);
     in2[0] ^= 0x80;
-    dbls_bls_hash_to_scalar(hash_ctx, &bs2, in2);
+    CHECK(hash_sc_bls(&bs2, hash_ctx, in2) == 1);
     CHECK(bls_sc_eq(&bs, &bs2));
 }
 
@@ -191,12 +206,12 @@ static void test_dbls_get_sc(void) {
     secp256k1_rfc6979_hmac_sha256_initialize(hash_ctx, &rng1, seed, 32);
     secp256k1_rfc6979_hmac_sha256_initialize(hash_ctx, &rng2, seed, 32);
     for (i = 0; i < 16; ++i) {
-        dbls_get_sc_secp256k1(&s1, hash_ctx, &rng1);
-        dbls_get_sc_secp256k1(&s2, hash_ctx, &rng2);
+        get_sc_secp256k1(&s1, hash_ctx, &rng1);
+        get_sc_secp256k1(&s2, hash_ctx, &rng2);
         CHECK(secp256k1_scalar_eq(&s1, &s2));
         CHECK(!secp256k1_scalar_is_zero(&s1));
-        dbls_bls_get_sc(&b1, hash_ctx, &rng1);
-        dbls_bls_get_sc(&b2, hash_ctx, &rng2);
+        get_sc_bls(&b1, hash_ctx, &rng1);
+        get_sc_bls(&b2, hash_ctx, &rng2);
         CHECK(bls_sc_eq(&b1, &b2));
         CHECK(!secp256k1_bls_scalar_is_zero(&b1));
         if (i > 0) {
@@ -214,11 +229,11 @@ static void test_dbls_get_sc(void) {
     seed2[31] ^= 1;
     secp256k1_rfc6979_hmac_sha256_initialize(hash_ctx, &rng1, seed, 32);
     secp256k1_rfc6979_hmac_sha256_initialize(hash_ctx, &rng2, seed2, 32);
-    dbls_get_sc_secp256k1(&s1, hash_ctx, &rng1);
-    dbls_get_sc_secp256k1(&s2, hash_ctx, &rng2);
+    get_sc_secp256k1(&s1, hash_ctx, &rng1);
+    get_sc_secp256k1(&s2, hash_ctx, &rng2);
     CHECK(!secp256k1_scalar_eq(&s1, &s2));
-    dbls_bls_get_sc(&b1, hash_ctx, &rng1);
-    dbls_bls_get_sc(&b2, hash_ctx, &rng2);
+    get_sc_bls(&b1, hash_ctx, &rng1);
+    get_sc_bls(&b2, hash_ctx, &rng2);
     CHECK(!bls_sc_eq(&b1, &b2));
     secp256k1_rfc6979_hmac_sha256_finalize(&rng1);
     secp256k1_rfc6979_hmac_sha256_finalize(&rng2);
@@ -242,7 +257,7 @@ static void test_dbls_get_sc(void) {
     }
     CHECK(found);
     secp256k1_rfc6979_hmac_sha256_initialize(hash_ctx, &rng1, seed, 32);
-    dbls_bls_get_sc(&b1, hash_ctx, &rng1);
+    get_sc_bls(&b1, hash_ctx, &rng1);
     secp256k1_rfc6979_hmac_sha256_finalize(&rng1);
     CHECK(bls_sc_eq(&b1, &b_exp));
 }
@@ -267,7 +282,7 @@ static void test_dbls_raise_point_encode(void) {
     secp256k1_scalar_get_b32(sk, &ss);
     CHECK(secp256k1_ec_pubkey_create(CTX, &pk, sk) == 1);
     CHECK(secp256k1_ec_pubkey_serialize(CTX, exp, &len, &pk, SECP256K1_EC_COMPRESSED) == 1);
-    CHECK(dbls_raise_point_encode(CTX, out, &gj_g, &ss) == 1);
+    CHECK(secp256k1_raise_point_encode(CTX, out, &gj_g, &ss) == 1);
     CHECK(secp256k1_memcmp_var(out, exp, 33) == 0);
 
     /* 2. P = H: matches constant-time ecmult (independent algorithm). */
@@ -276,7 +291,7 @@ static void test_dbls_raise_point_encode(void) {
     secp256k1_pubkey_save(&pk, &r);
     len = 33;
     CHECK(secp256k1_ec_pubkey_serialize(CTX, exp, &len, &pk, SECP256K1_EC_COMPRESSED) == 1);
-    CHECK(dbls_raise_point_encode(CTX, out, &gj_h, &ss) == 1);
+    CHECK(secp256k1_raise_point_encode(CTX, out, &gj_h, &ss) == 1);
     CHECK(secp256k1_memcmp_var(out, exp, 33) == 0);
 
     /* 3. ss = 1: 1*H is H itself (SEC1 encoding; secp256k1_generator_serialize
@@ -284,12 +299,12 @@ static void test_dbls_raise_point_encode(void) {
     secp256k1_pubkey_save(&pk, &ge_h);
     len = 33;
     CHECK(secp256k1_ec_pubkey_serialize(CTX, h33, &len, &pk, SECP256K1_EC_COMPRESSED) == 1);
-    CHECK(dbls_raise_point_encode(CTX, out, &gj_h, &secp256k1_scalar_one) == 1);
+    CHECK(secp256k1_raise_point_encode(CTX, out, &gj_h, &secp256k1_scalar_one) == 1);
     CHECK(secp256k1_memcmp_var(out, h33, 33) == 0);
 
     /* 4. ss = -1: same x as H, opposite y parity (prefix 0x02 <-> 0x03). */
     secp256k1_scalar_negate(&minus_one, &secp256k1_scalar_one);
-    CHECK(dbls_raise_point_encode(CTX, out, &gj_h, &minus_one) == 1);
+    CHECK(secp256k1_raise_point_encode(CTX, out, &gj_h, &minus_one) == 1);
     CHECK(out[0] == (h33[0] ^ 0x01));
     CHECK(secp256k1_memcmp_var(out + 1, h33 + 1, 32) == 0);
 }
@@ -436,19 +451,87 @@ static void test_dbls_ecdsa_sign_gen(void) {
     CHECK(!dbls_test_ecdsa_verify_gen(sig2, msg, &P_h, &ge_h));
 }
 
-/* Schnorr challenge as specified for dbls_bls_sign_gen:
- * e = hash_to_scalar(SHA256(R48 || P48 || msg)). */
+/* Schnorr challenge as specified for dbls_bls_sign_gen (as ed25519_sign_gen):
+ * e = SHA512(R48 || P48 || msg) mod r, read little-endian. */
 static void dbls_test_bls_challenge(secp256k1_bls_scalar *e, const unsigned char *R48,
                                     const unsigned char *P48, const unsigned char *msg, size_t mlen) {
-    const secp256k1_hash_ctx *hash_ctx = secp256k1_get_hash_context(CTX);
-    secp256k1_sha256 hs;
-    unsigned char buf[32];
-    secp256k1_sha256_initialize(&hs);
-    secp256k1_sha256_write(hash_ctx, &hs, R48, 48);
-    secp256k1_sha256_write(hash_ctx, &hs, P48, 48);
-    secp256k1_sha256_write(hash_ctx, &hs, msg, mlen);
-    secp256k1_sha256_finalize(hash_ctx, &hs, buf);
-    dbls_bls_hash_to_scalar(hash_ctx, e, buf);
+    crypto_hash_sha512_state hs;
+    unsigned char buf[64];
+    crypto_hash_sha512_init(&hs);
+    crypto_hash_sha512_update(&hs, R48, 48);
+    crypto_hash_sha512_update(&hs, P48, 48);
+    crypto_hash_sha512_update(&hs, msg, mlen);
+    crypto_hash_sha512_final(&hs, buf);
+    secp256k1_bls_scalar_reduce64(e, buf);
+}
+
+/* Nonce as specified for dbls_bls_sign_gen (as ed25519_sign_gen):
+ * k = SHA512(SHA512(x)[32..64] || gen48 || msg) mod r, read little-endian. */
+static void dbls_test_bls_spec_nonce(secp256k1_bls_scalar *k, const unsigned char *x32,
+                                     const unsigned char *gen48, const unsigned char *msg, size_t mlen) {
+    crypto_hash_sha512_state hs;
+    unsigned char az[64], buf[64];
+    crypto_hash_sha512(az, x32, 32);
+    crypto_hash_sha512_init(&hs);
+    crypto_hash_sha512_update(&hs, az + 32, 32);
+    crypto_hash_sha512_update(&hs, gen48, 48);
+    crypto_hash_sha512_update(&hs, msg, mlen);
+    crypto_hash_sha512_final(&hs, buf);
+    secp256k1_bls_scalar_reduce64(k, buf);
+}
+
+/* secp256k1_bls_scalar_reduce64 against independent long division by r */
+static void test_dbls_reduce64(void) {
+    unsigned char in[64], be[64], out[32], exp[32];
+    secp256k1_bls_scalar sc;
+    int i, k;
+
+    /* 1. A value < r maps through unchanged (little-endian in, big-endian out). */
+    memset(in, 0, 64);
+    for (i = 0; i < 31; ++i) in[i] = (unsigned char)(i + 1);
+    secp256k1_bls_scalar_reduce64(&sc, in);
+    secp256k1_bls_scalar_get_b32(out, &sc);
+    for (i = 0; i < 32; ++i) CHECK(out[i] == in[31 - i]);
+
+    /* 2. r and 2^512 - 1: compare with schoolbook reduction (shift-subtract) */
+    for (k = 0; k < 3; ++k) {
+        unsigned char rem[33];
+        int bit;
+        if (k == 0) { memset(be, 0, 32); memcpy(be + 32, bls_fr_order_be, 32); }
+        if (k == 1) memset(be, 0xff, 64);
+        if (k == 2) testrand_bytes_test(be, 64);
+        for (i = 0; i < 64; ++i) in[i] = be[63 - i];
+        memset(rem, 0, 33);
+        for (bit = 0; bit < 512; ++bit) {
+            int carry = (be[bit / 8] >> (7 - bit % 8)) & 1, ge = 0, j;
+            for (j = 32; j >= 0; --j) {   /* rem = rem * 2 + bit */
+                int c2 = rem[j] >> 7;
+                rem[j] = (unsigned char)((rem[j] << 1) | carry);
+                carry = c2;
+            }
+            /* rem >= r ? (rem is 33 bytes, r 32) */
+            if (rem[0]) ge = 1;
+            else {
+                ge = 1;
+                for (j = 0; j < 32; ++j) {
+                    if (rem[j + 1] != bls_fr_order_be[j]) { ge = rem[j + 1] > bls_fr_order_be[j]; break; }
+                }
+            }
+            if (ge) {
+                int borrow = 0;
+                for (j = 32; j >= 0; --j) {
+                    int v = rem[j] - (j ? bls_fr_order_be[j - 1] : 0) - borrow;
+                    borrow = v < 0;
+                    rem[j] = (unsigned char)(v + (borrow ? 256 : 0));
+                }
+            }
+        }
+        CHECK(rem[0] == 0);
+        memcpy(exp, rem + 1, 32);
+        secp256k1_bls_scalar_reduce64(&sc, in);
+        secp256k1_bls_scalar_get_b32(out, &sc);
+        CHECK(secp256k1_memcmp_var(out, exp, 32) == 0);
+    }
 }
 
 /* Textbook Schnorr verification on G1, written independently of the code
@@ -484,11 +567,7 @@ static void dbls_test_bls_nonce(secp256k1_bls_scalar *k, const unsigned char *si
     secp256k1_bls_scalar_add(k, &s, &ex);
 }
 
-/* Note: removing the nonce tag "DLEAG/BLS/nonce" is not detectable here.
- * Signatures stay valid and the nonce stays bound to (x, gen, msg); testing
- * it would mean pinning the exact (non-interoperable) nonce derivation. */
 static void test_dbls_bls_sign_gen(void) {
-    const secp256k1_hash_ctx *hash_ctx = secp256k1_get_hash_context(CTX);
     unsigned char key[32], msg[32], msg2[32], bad[32], badgen[48];
     unsigned char sig_a[80], sig_b[80], sig2[80];
     secp256k1_bls_scalar x, k_a, k_b, k2;
@@ -505,16 +584,16 @@ static void test_dbls_bls_sign_gen(void) {
     secp256k1_bls_point_mul(&P_b, &gen_b, &x);
 
     /* 1. gen_a: valid signature; R is a valid G1 point. */
-    CHECK(dbls_bls_sign_gen(hash_ctx, sig_a, msg, 32, key, secp256k1_bls_gen_a) == 1);
+    CHECK(dbls_bls_sign_gen(sig_a, msg, 32, key, secp256k1_bls_gen_a) == 1);
     CHECK(secp256k1_bls_point_parse(&R, sig_a) == 1);
     CHECK(dbls_test_bls_verify(sig_a, msg, 32, &P_a, secp256k1_bls_gen_a));
 
     /* 2. gen_b: valid with P = x*gen_b. */
-    CHECK(dbls_bls_sign_gen(hash_ctx, sig_b, msg, 32, key, secp256k1_bls_gen_b) == 1);
+    CHECK(dbls_bls_sign_gen(sig_b, msg, 32, key, secp256k1_bls_gen_b) == 1);
     CHECK(dbls_test_bls_verify(sig_b, msg, 32, &P_b, secp256k1_bls_gen_b));
 
     /* 3. Deterministic. */
-    CHECK(dbls_bls_sign_gen(hash_ctx, sig2, msg, 32, key, secp256k1_bls_gen_b) == 1);
+    CHECK(dbls_bls_sign_gen(sig2, msg, 32, key, secp256k1_bls_gen_b) == 1);
     CHECK(secp256k1_memcmp_var(sig2, sig_b, 80) == 0);
 
     /* 4. Nonce binds the generator: same (x, msg) under gen_a and gen_b uses different k. */
@@ -524,7 +603,7 @@ static void test_dbls_bls_sign_gen(void) {
 
     /* 5. Nonce binds the message. */
     memcpy(msg2, msg, 32); testrand_flip(msg2, 32);
-    CHECK(dbls_bls_sign_gen(hash_ctx, sig2, msg2, 32, key, secp256k1_bls_gen_a) == 1);
+    CHECK(dbls_bls_sign_gen(sig2, msg2, 32, key, secp256k1_bls_gen_a) == 1);
     dbls_test_bls_nonce(&k2, sig2, &P_a, &x, msg2, 32);
     CHECK(!bls_sc_eq(&k_a, &k2));
 
@@ -533,30 +612,30 @@ static void test_dbls_bls_sign_gen(void) {
         memset(bad, 0, 32);
         if (i == 1) bad[31] = 1;
         if (i == 2) { bad[30] = 0xff; bad[31] = 0xff; }
-        CHECK(dbls_bls_sign_gen(hash_ctx, sig2, msg, 32, bad, secp256k1_bls_gen_a) == 0);
+        CHECK(dbls_bls_sign_gen(sig2, msg, 32, bad, secp256k1_bls_gen_a) == 0);
     }
 
     /* 7. x = 2^16 is the first accepted value. */
     memset(bad, 0, 32); bad[29] = 1;
-    CHECK(dbls_bls_sign_gen(hash_ctx, sig2, msg, 32, bad, secp256k1_bls_gen_a) == 1);
+    CHECK(dbls_bls_sign_gen(sig2, msg, 32, bad, secp256k1_bls_gen_a) == 1);
     CHECK(secp256k1_bls_scalar_set_b32(&k2, bad) == 1);
     secp256k1_bls_point_mul(&R, &gen_a, &k2);
     CHECK(dbls_test_bls_verify(sig2, msg, 32, &R, secp256k1_bls_gen_a));
 
     /* 8. x = r - 1 is accepted. */
     memcpy(bad, bls_fr_order_be, 32); bad[31] -= 1;
-    CHECK(dbls_bls_sign_gen(hash_ctx, sig2, msg, 32, bad, secp256k1_bls_gen_a) == 1);
+    CHECK(dbls_bls_sign_gen(sig2, msg, 32, bad, secp256k1_bls_gen_a) == 1);
 
     /* 9. x = r and x = 2^256 - 1 are rejected. */
-    CHECK(dbls_bls_sign_gen(hash_ctx, sig2, msg, 32, bls_fr_order_be, secp256k1_bls_gen_a) == 0);
+    CHECK(dbls_bls_sign_gen(sig2, msg, 32, bls_fr_order_be, secp256k1_bls_gen_a) == 0);
     memset(bad, 0xff, 32);
-    CHECK(dbls_bls_sign_gen(hash_ctx, sig2, msg, 32, bad, secp256k1_bls_gen_a) == 0);
+    CHECK(dbls_bls_sign_gen(sig2, msg, 32, bad, secp256k1_bls_gen_a) == 0);
 
     /* 10. Invalid generators: not a point, and the infinity encoding. */
     memset(badgen, 0xff, 48);
-    CHECK(dbls_bls_sign_gen(hash_ctx, sig2, msg, 32, key, badgen) == 0);
+    CHECK(dbls_bls_sign_gen(sig2, msg, 32, key, badgen) == 0);
     memset(badgen, 0, 48); badgen[0] = 0xc0;
-    CHECK(dbls_bls_sign_gen(hash_ctx, sig2, msg, 32, key, badgen) == 0);
+    CHECK(dbls_bls_sign_gen(sig2, msg, 32, key, badgen) == 0);
 
     /* 11. Wrong message is rejected. */
     CHECK(!dbls_test_bls_verify(sig_a, msg2, 32, &P_a, secp256k1_bls_gen_a));
@@ -569,6 +648,34 @@ static void test_dbls_bls_sign_gen(void) {
     CHECK(!dbls_test_bls_verify(sig2, msg, 32, &P_a, secp256k1_bls_gen_a));
     memcpy(sig2, sig_a, 80); testrand_flip(sig2 + 48, 32);
     CHECK(!dbls_test_bls_verify(sig2, msg, 32, &P_a, secp256k1_bls_gen_a));
+
+    /* 14. The nonce is exactly the ed25519_sign_gen construction. */
+    dbls_test_bls_spec_nonce(&k2, key, secp256k1_bls_gen_a, msg, 32);
+    CHECK(bls_sc_eq(&k_a, &k2));
+    dbls_test_bls_spec_nonce(&k2, key, secp256k1_bls_gen_b, msg, 32);
+    CHECK(bls_sc_eq(&k_b, &k2));
+
+    /* 15. dbls_bls_verify_gen agrees with the textbook verifier. */
+    {
+        unsigned char pa48[48], pb48[48];
+        secp256k1_bls_point_serialize(pa48, &P_a);
+        secp256k1_bls_point_serialize(pb48, &P_b);
+        CHECK(dbls_bls_verify_gen(sig_a, msg, 32, pa48, secp256k1_bls_gen_a) == 1);
+        CHECK(dbls_bls_verify_gen(sig_b, msg, 32, pb48, secp256k1_bls_gen_b) == 1);
+        CHECK(dbls_bls_verify_gen(sig_a, msg2, 32, pa48, secp256k1_bls_gen_a) == 0);
+        CHECK(dbls_bls_verify_gen(sig_a, msg, 32, pb48, secp256k1_bls_gen_a) == 0);
+        CHECK(dbls_bls_verify_gen(sig_a, msg, 32, pa48, secp256k1_bls_gen_b) == 0);
+        memcpy(sig2, sig_a, 80); testrand_flip(sig2, 48);
+        CHECK(dbls_bls_verify_gen(sig2, msg, 32, pa48, secp256k1_bls_gen_a) == 0);
+        memcpy(sig2, sig_a, 80); testrand_flip(sig2 + 48, 32);
+        CHECK(dbls_bls_verify_gen(sig2, msg, 32, pa48, secp256k1_bls_gen_a) == 0);
+        /* s = r is not canonical */
+        memcpy(sig2, sig_a, 80); memcpy(sig2 + 48, bls_fr_order_be, 32);
+        CHECK(dbls_bls_verify_gen(sig2, msg, 32, pa48, secp256k1_bls_gen_a) == 0);
+        /* R = infinity */
+        memcpy(sig2, sig_a, 80); memset(sig2, 0, 48); sig2[0] = 0xc0;
+        CHECK(dbls_bls_verify_gen(sig2, msg, 32, pa48, secp256k1_bls_gen_a) == 0);
+    }
 }
 
 /* Random key in [2^(n-1), 2^n): fits n bits, top bit set (so >= 2^16 for n >= 17). */
@@ -610,7 +717,7 @@ static void dbls_test_check_proof(const unsigned char *proof, const unsigned cha
 
     /* 5. ECDSA unblinding signature over SHA256("dleag message"), standard verifier. */
     secp256k1_sha256_initialize(&h);
-    secp256k1_sha256_write(hash_ctx, &h, (const unsigned char *)dbls_sig_message, strlen(dbls_sig_message));
+    secp256k1_sha256_write(hash_ctx, &h, (const unsigned char *)dleag_tag, strlen(dleag_tag));
     secp256k1_sha256_finalize(hash_ctx, &h, msg);
     CHECK(secp256k1_ecdsa_signature_parse_compact(CTX, &sig, proof + 81) == 1);
     CHECK(secp256k1_ecdsa_verify(CTX, &sig, msg, &pk) == 1);
@@ -660,20 +767,20 @@ static void test_dbls_prove(void) {
         dbls_test_key(key, n);
         testrand256(nonce);
 
-        /* 1. Success; length matches dbls_proof_size. */
+        /* 1. Success; length matches secp256k1_bls_dleag_size. */
         len = sizeof(proof);
-        CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key, n, nonce) == 1);
-        CHECK(len == dbls_proof_size(n));
+        CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key, n, nonce, NULL) == 1);
+        CHECK(len == secp256k1_bls_dleag_size(n));
 
         /* 2. Deterministic in (key, nonce). */
         len2 = sizeof(proof2);
-        CHECK(secp256k1_bls_dleag_prove(CTX, proof2, &len2, key, n, nonce) == 1);
+        CHECK(secp256k1_bls_dleag_prove(CTX, proof2, &len2, key, n, nonce, NULL) == 1);
         CHECK(len2 == len && secp256k1_memcmp_var(proof, proof2, len) == 0);
 
         /* 3. Different nonce: different proof, same pubkeys. */
         memcpy(nonce2, nonce, 32); nonce2[0] ^= 1;
         len2 = sizeof(proof2);
-        CHECK(secp256k1_bls_dleag_prove(CTX, proof2, &len2, key, n, nonce2) == 1);
+        CHECK(secp256k1_bls_dleag_prove(CTX, proof2, &len2, key, n, nonce2, NULL) == 1);
         CHECK(secp256k1_memcmp_var(proof, proof2, 81) == 0);
         CHECK(secp256k1_memcmp_var(proof, proof2, len) != 0);
 
@@ -683,36 +790,36 @@ static void test_dbls_prove(void) {
 
     /* 8. n_bits out of range. */
     len = sizeof(proof);
-    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_prove(CTX, proof, &len, key, 0, nonce));
-    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_prove(CTX, proof, &len, key, 253, nonce));
+    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_prove(CTX, proof, &len, key, 0, nonce, NULL));
+    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_prove(CTX, proof, &len, key, 253, nonce, NULL));
 
     /* 9. NULL arguments. */
-    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_prove(CTX, NULL, &len, key, 64, nonce));
-    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_prove(CTX, proof, NULL, key, 64, nonce));
-    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_prove(CTX, proof, &len, NULL, 64, nonce));
-    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_prove(CTX, proof, &len, key, 64, NULL));
+    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_prove(CTX, NULL, &len, key, 64, nonce, NULL));
+    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_prove(CTX, proof, NULL, key, 64, nonce, NULL));
+    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_prove(CTX, proof, &len, NULL, 64, nonce, NULL));
+    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_prove(CTX, proof, &len, key, 64, NULL, NULL));
 
     /* 10. Key with a bit set at position n_bits is rejected. */
     dbls_test_key(key2, 64);
     key2[31 - 8] |= 0x01;   /* bit 64 */
     len = sizeof(proof);
-    CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key2, 64, nonce) == 0);
+    CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key2, 64, nonce, NULL) == 0);
 
     /* 11. key = 0 is rejected. */
     memset(key2, 0, 32);
     len = sizeof(proof);
-    CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key2, 64, nonce) == 0);
+    CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key2, 64, nonce, NULL) == 0);
 
     /* 12. key = 0xffff (< 2^16) is rejected by the Schnorr-G1 step. */
     key2[30] = 0xff; key2[31] = 0xff;
     len = sizeof(proof);
-    CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key2, 64, nonce) == 0);
+    CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key2, 64, nonce, NULL) == 0);
 
     /* 13. key = 2^16 with n_bits = 17 is the smallest working pair. */
     memset(key2, 0, 32); key2[29] = 0x01;
     len = sizeof(proof);
-    CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key2, 17, nonce) == 1);
-    CHECK(len == dbls_proof_size(17));
+    CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key2, 17, nonce, NULL) == 1);
+    CHECK(len == secp256k1_bls_dleag_size(17));
     dbls_test_check_proof(proof, key2, 17);
 }
 
@@ -723,18 +830,18 @@ static void test_dbls_bls_decode_check_scalar(void) {
     secp256k1_bls_scalar sc, exp;
 
     memset(b, 0, 32);
-    CHECK(dbls_bls_decode_check_scalar(&sc, b) == 0);              /* 0 */
+    CHECK(bls_decode_check_scalar(&sc, b) == 0);              /* 0 */
     b[30] = 0xff; b[31] = 0xff;
-    CHECK(dbls_bls_decode_check_scalar(&sc, b) == 0);              /* 2^16 - 1 */
+    CHECK(bls_decode_check_scalar(&sc, b) == 0);              /* 2^16 - 1 */
     memset(b, 0, 32); b[29] = 0x01;
-    CHECK(dbls_bls_decode_check_scalar(&sc, b) == 1);              /* 2^16 */
+    CHECK(bls_decode_check_scalar(&sc, b) == 1);              /* 2^16 */
     CHECK(secp256k1_bls_scalar_set_b32(&exp, b) == 1);
     CHECK(bls_sc_eq(&sc, &exp));
     memcpy(b, bls_fr_order_be, 32); b[31] -= 1;
-    CHECK(dbls_bls_decode_check_scalar(&sc, b) == 1);              /* r - 1 */
-    CHECK(dbls_bls_decode_check_scalar(&sc, bls_fr_order_be) == 0); /* r */
+    CHECK(bls_decode_check_scalar(&sc, b) == 1);              /* r - 1 */
+    CHECK(bls_decode_check_scalar(&sc, bls_fr_order_be) == 0); /* r */
     memset(b, 0xff, 32);
-    CHECK(dbls_bls_decode_check_scalar(&sc, b) == 0);              /* 2^256 - 1 */
+    CHECK(bls_decode_check_scalar(&sc, b) == 0);              /* 2^256 - 1 */
 }
 
 /* Proof layout offsets for n_bits. */
@@ -750,8 +857,8 @@ static void dbls_test_make_proof(unsigned char *proof, size_t *len, unsigned cha
     unsigned char nonce[32];
     dbls_test_key(key, n_bits);
     testrand256(nonce);
-    *len = dbls_proof_size(n_bits);
-    CHECK(secp256k1_bls_dleag_prove(CTX, proof, len, key, n_bits, nonce) == 1);
+    *len = secp256k1_bls_dleag_size(n_bits);
+    CHECK(secp256k1_bls_dleag_prove(CTX, proof, len, key, n_bits, nonce, NULL) == 1);
 }
 
 static void dbls_test_load_cg(secp256k1_ge *ge, const unsigned char *proof, size_t i) {
@@ -816,17 +923,17 @@ static void test_dbls_verify(void) {
     /* V1. Honest proofs verify. */
     for (t = 0; t < 3; ++t) {
         dbls_test_make_proof(proof, &len, key, n_list[t]);
-        CHECK(secp256k1_bls_dleag_verify(CTX, proof, len, n_list[t]) == 1);
+        CHECK(dbls_test_verify(CTX, proof, len, n_list[t]) == 1);
     }
 
     n = 64;
     dbls_test_make_proof(proof, &len, key, n);
 
     /* V2. Wrong n_bits / wrong length. */
-    CHECK(secp256k1_bls_dleag_verify(CTX, proof, len, n - 1) == 0);
-    CHECK(secp256k1_bls_dleag_verify(CTX, proof, len, n + 1) == 0);
-    CHECK(secp256k1_bls_dleag_verify(CTX, proof, len - 1, n) == 0);
-    CHECK(secp256k1_bls_dleag_verify(CTX, proof, len + 1, n) == 0);
+    CHECK(dbls_test_verify(CTX, proof, len, n - 1) == 0);
+    CHECK(dbls_test_verify(CTX, proof, len, n + 1) == 0);
+    CHECK(dbls_test_verify(CTX, proof, len - 1, n) == 0);
+    CHECK(dbls_test_verify(CTX, proof, len + 1, n) == 0);
 
     /* V3. One flipped bit in each region of the proof is rejected. */
     {
@@ -846,24 +953,24 @@ static void test_dbls_verify(void) {
         for (i = 0; i < 11; ++i) {
             memcpy(p2, proof, len);
             testrand_flip(p2 + reg[i][0], reg[i][1]);
-            CHECK(secp256k1_bls_dleag_verify(CTX, p2, len, n) == 0);
+            CHECK(dbls_test_verify(CTX, p2, len, n) == 0);
         }
     }
 
     /* V4. Non-canonical / out-of-range scalars are rejected. */
     memcpy(p2, proof, len); memcpy(p2 + DBLS_OFS_A0(n, 3), dbls_secp_order_be, 32);
-    CHECK(secp256k1_bls_dleag_verify(CTX, p2, len, n) == 0);                      /* a = n */
+    CHECK(dbls_test_verify(CTX, p2, len, n) == 0);                      /* a = n */
     memcpy(p2, proof, len); memset(p2 + DBLS_OFS_A1(n, 3), 0, 32);
-    CHECK(secp256k1_bls_dleag_verify(CTX, p2, len, n) == 0);                      /* a = 0 */
+    CHECK(dbls_test_verify(CTX, p2, len, n) == 0);                      /* a = 0 */
     memcpy(p2, proof, len); memcpy(p2 + DBLS_OFS_B0(n, 3), bls_fr_order_be, 32);
-    CHECK(secp256k1_bls_dleag_verify(CTX, p2, len, n) == 0);                      /* b = r */
+    CHECK(dbls_test_verify(CTX, p2, len, n) == 0);                      /* b = r */
     memcpy(p2, proof, len); memset(p2 + DBLS_OFS_B1(n, 3), 0, 32); p2[DBLS_OFS_B1(n, 3) + 30] = 0xff;
-    CHECK(secp256k1_bls_dleag_verify(CTX, p2, len, n) == 0);                      /* b < 2^16 */
+    CHECK(dbls_test_verify(CTX, p2, len, n) == 0);                      /* b < 2^16 */
 
     /* V5. Illegal arguments. */
-    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_verify(CTX, NULL, len, n));
-    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_verify(CTX, proof, len, 0));
-    CHECK_ILLEGAL(CTX, secp256k1_bls_dleag_verify(CTX, proof, len, 253));
+    CHECK_ILLEGAL(CTX, dbls_test_verify(CTX, NULL, len, n));
+    CHECK_ILLEGAL(CTX, dbls_test_verify(CTX, proof, len, 0));
+    CHECK_ILLEGAL(CTX, dbls_test_verify(CTX, proof, len, 253));
 
     secp256k1_generator_load(&H, &secp256k1_generator_const_h);
 
@@ -878,11 +985,11 @@ static void test_dbls_verify(void) {
         secp256k1_ecmult(&T, &T, &c, &secp256k1_scalar_zero);
         dbls_test_rebalance_cg(p2, &T);
         dbls_test_preimage(pre, p2, n);
-        dbls_dleag_hash(h, hash_ctx, pre, p2 + DBLS_OFS_JH(n), 32, p2 + DBLS_OFS_JH(n) + 32, 32, 0, 0);
-        CHECK(dbls_hash_sc_secp256k1(&e0, hash_ctx, h) == 1);
+        dleag_bls_hash(h, hash_ctx, pre, p2 + DBLS_OFS_JH(n), 32, p2 + DBLS_OFS_JH(n) + 32, 32, 0, 0);
+        CHECK(hash_sc_secp256k1(&e0, hash_ctx, h) == 1);
         secp256k1_scalar_mul(&a, &e0, &c);
         secp256k1_scalar_get_b32(p2 + DBLS_OFS_A0(n, 0), &a);
-        CHECK(secp256k1_bls_dleag_verify(CTX, p2, len, n) == 0);
+        CHECK(dbls_test_verify(CTX, p2, len, n) == 0);
     }
 
     /* V7. Crafted C_G[0] = G: in slot 1, C_G[0] - G = infinity is added as a
@@ -890,7 +997,7 @@ static void test_dbls_verify(void) {
     memcpy(p2, proof, len);
     secp256k1_gej_set_ge(&T, &secp256k1_ge_const_g);
     dbls_test_rebalance_cg(p2, &T);
-    CHECK(secp256k1_bls_dleag_verify(CTX, p2, len, n) == 0);
+    CHECK(dbls_test_verify(CTX, p2, len, n) == 0);
 
     /* V8. Crafted sum(2^i * C_G[i]) = infinity: C_G[0] -= P_secp. Must return 0, not abort. */
     {
@@ -903,7 +1010,7 @@ static void test_dbls_verify(void) {
         secp256k1_gej_set_ge(&acc, &c0);
         secp256k1_gej_add_ge_var(&acc, &acc, &P, NULL);
         dbls_test_store_cg(p2, 0, &acc);
-        CHECK(secp256k1_bls_dleag_verify(CTX, p2, len, n) == 0);
+        CHECK(dbls_test_verify(CTX, p2, len, n) == 0);
     }
 
     /* V9. Crafted ECDSA unblinding signature with r = -m/x: the verifier's
@@ -914,7 +1021,7 @@ static void test_dbls_verify(void) {
         unsigned char m32[32];
         secp256k1_scalar m, x, r;
         secp256k1_sha256_initialize(&hs);
-        secp256k1_sha256_write(hash_ctx, &hs, (const unsigned char *)dbls_sig_message, strlen(dbls_sig_message));
+        secp256k1_sha256_write(hash_ctx, &hs, (const unsigned char *)dleag_tag, strlen(dleag_tag));
         secp256k1_sha256_finalize(hash_ctx, &hs, m32);
         secp256k1_scalar_set_b32(&m, m32, NULL);
         secp256k1_scalar_set_b32(&x, key, NULL);
@@ -924,7 +1031,7 @@ static void test_dbls_verify(void) {
         memcpy(p2, proof, len);
         secp256k1_scalar_get_b32(p2 + 81, &r);
         memset(p2 + 81 + 32, 0, 32); p2[81 + 63] = 1;              /* s = 1 (low-s) */
-        CHECK(secp256k1_bls_dleag_verify(CTX, p2, len, n) == 0);
+        CHECK(dbls_test_verify(CTX, p2, len, n) == 0);
     }
 }
 
@@ -961,6 +1068,54 @@ static void test_dbls_verify_bls_point(void) {
     CHECK(secp256k1_bls_dleag_verify_bls_point(CTX, p) == 0);
 }
 
+/* The public API: 252 bits fixed on verify, msg32 binding as in secp256k1_ed25519_dleag_* */
+static void test_dbls_public_api(void) {
+    static unsigned char proof[52957], bound[52957];
+    unsigned char key[32], nonce[32], msg32[32], other32[32];
+    size_t len = sizeof(proof), blen = sizeof(bound);
+
+    dbls_test_key(key, 252);
+    testrand256(nonce);
+    testrand256(msg32);
+    memcpy(other32, msg32, 32);
+    other32[31] ^= 1;
+
+    CHECK(secp256k1_bls_dleag_prove(CTX, proof, &len, key, 252, nonce, NULL) == 1);
+    CHECK(secp256k1_bls_dleag_verify(CTX, proof, len, NULL) == 1);
+    CHECK(secp256k1_bls_dleag_verify(CTX, proof, len, msg32) == 0);
+
+    CHECK(secp256k1_bls_dleag_prove(CTX, bound, &blen, key, 252, nonce, msg32) == 1);
+    CHECK(secp256k1_bls_dleag_verify(CTX, bound, blen, msg32) == 1);
+    CHECK(secp256k1_bls_dleag_verify(CTX, bound, blen, other32) == 0);
+    CHECK(secp256k1_bls_dleag_verify(CTX, bound, blen, NULL) == 0);
+    /* Same ring part, only the unblinding signatures differ */
+    CHECK(secp256k1_memcmp_var(proof, bound, 81) == 0);
+    CHECK(secp256k1_memcmp_var(proof + 81, bound + 81, 144) != 0);
+
+    /* A short proof does not verify through the public API, which fixes 252 bits */
+    {
+        static unsigned char sp[52957];
+        size_t slen = sizeof(sp);
+        dbls_test_key(key, 64);
+        CHECK(secp256k1_bls_dleag_prove(CTX, sp, &slen, key, 64, nonce, NULL) == 1);
+        CHECK(dbls_test_verify(CTX, sp, slen, 64) == 1);
+        CHECK(secp256k1_bls_dleag_verify(CTX, sp, slen, NULL) == 0);
+    }
+}
+
+/* gen_a is the standard G1 base point and gen_b the documented hash_to_g1 output */
+static void test_dbls_generators(void) {
+    static const char dst[] = "SECP256K1_BLS12381_DLEAG_NUMS_GEN_B_V1";
+    unsigned char out[48];
+    blst_p1 p;
+
+    blst_p1_compress(out, blst_p1_generator());
+    CHECK(secp256k1_memcmp_var(out, secp256k1_bls_gen_a, 48) == 0);
+    blst_hash_to_g1(&p, secp256k1_bls_gen_a, 48, (const unsigned char *)dst, sizeof(dst) - 1, NULL, 0);
+    blst_p1_compress(out, &p);
+    CHECK(secp256k1_memcmp_var(out, secp256k1_bls_gen_b, 48) == 0);
+}
+
 /* --- Test registry --- */
 static const struct tf_test_entry tests_dleag_bls[] = {
     CASE1(test_dbls_proof_size),
@@ -969,11 +1124,14 @@ static const struct tf_test_entry tests_dleag_bls[] = {
     CASE1(test_dbls_get_sc),
     CASE1(test_dbls_raise_point_encode),
     CASE1(test_dbls_ecdsa_sign_gen),
+    CASE1(test_dbls_reduce64),
     CASE1(test_dbls_bls_sign_gen),
     CASE1(test_dbls_prove),
     CASE1(test_dbls_bls_decode_check_scalar),
     CASE1(test_dbls_verify),
     CASE1(test_dbls_verify_bls_point),
+    CASE1(test_dbls_public_api),
+    CASE1(test_dbls_generators),
 };
 
 #endif

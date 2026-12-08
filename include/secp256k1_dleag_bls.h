@@ -25,7 +25,7 @@ extern "C" {
  *         which holds for any value representable in `n_bits` bits (n_bits<=252).
  */
 
-/* Size in bytes of a proof covering n_bits bits (n_bits in 1..252 for prove/verify). */
+/* Size in bytes of a proof covering n_bits bits (n_bits in 1..252 for prove). */
 SECP256K1_API size_t secp256k1_bls_dleag_size(size_t n_bits);
 
 /* Check that p is a valid 48-byte compressed BLS12-381 G1 point: canonical
@@ -45,6 +45,8 @@ SECP256K1_API SECP256K1_WARN_UNUSED_RESULT int secp256k1_bls_dleag_verify_bls_po
  * In:   key:    32-byte big-endian secret scalar (cannot be NULL)
  *       n_bits: number of bits to prove (<= 252)
  *       nonce:  32-byte randomness for the internal CSPRNG (cannot be NULL)
+ *       msg32:  a 32-byte hash the proof is bound to, verified with the same one
+ *               (can be NULL), as for secp256k1_ed25519_dleag_prove
  */
 SECP256K1_API int secp256k1_bls_dleag_prove(
     const secp256k1_context *ctx,
@@ -52,21 +54,22 @@ SECP256K1_API int secp256k1_bls_dleag_prove(
     size_t *proof_len,
     const unsigned char *key,
     size_t n_bits,
-    const unsigned char *nonce
+    const unsigned char *nonce,
+    const unsigned char *msg32
 ) SECP256K1_ARG_NONNULL(1) SECP256K1_ARG_NONNULL(2) SECP256K1_ARG_NONNULL(3) SECP256K1_ARG_NONNULL(4) SECP256K1_ARG_NONNULL(6);
 
-/* Verify a proof.
+/* Verify a 252 bit proof, like secp256k1_ed25519_dleag_verify.
  *
- * Returns: 1 if the proof is valid for n_bits, 0 otherwise.
+ * Returns: 1 if the proof is valid, 0 otherwise.
  * In:   proof:     proof to verify (cannot be NULL)
- *       proof_len: length of proof; must equal the size for n_bits
- *       n_bits:    number of bits the proof must cover (1..252)
+ *       proof_len: length of proof; must equal secp256k1_bls_dleag_size(252)
+ *       msg32:     the 32-byte hash the proof was bound to (can be NULL)
  */
 SECP256K1_API SECP256K1_WARN_UNUSED_RESULT int secp256k1_bls_dleag_verify(
     const secp256k1_context *ctx,
     const unsigned char *proof,
     size_t proof_len,
-    size_t n_bits
+    const unsigned char *msg32
 ) SECP256K1_ARG_NONNULL(1) SECP256K1_ARG_NONNULL(2);
 
 #ifdef __cplusplus

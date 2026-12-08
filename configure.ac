@@ -498,8 +498,8 @@ fi
 if test x"$enable_module_dleag_bls" = x"yes"; then
   AC_DEFINE(ENABLE_MODULE_DLEAG_BLS, 1, [Define this symbol to enable the secp256k1<->BLS12-381 DLEAG module])
 
-  if test x"$enable_module_generator" != x"yes"; then
-    AC_MSG_ERROR([DLEAG_BLS module requires the generator module. Use --enable-module-generator to allow.])
+  if test x"$enable_module_dleag" != x"yes"; then
+    AC_MSG_ERROR([DLEAG_BLS module requires the dleag module. Use --enable-module-dleag to allow.])
   fi
   if test x"$enable_module_bls12_381" != x"yes"; then
     AC_MSG_ERROR([DLEAG_BLS module requires the bls12_381 module. Use --enable-module-bls12_381 to allow.])
