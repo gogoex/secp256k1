@@ -67,6 +67,13 @@ SECP256K1_API SECP256K1_WARN_UNUSED_RESULT int secp256k1_bls_scalar_set_b32(
     const unsigned char *be32
 ) SECP256K1_ARG_NONNULL(1) SECP256K1_ARG_NONNULL(2);
 
+/** Reduce a 64-byte little-endian value mod r, like sc25519_reduce for ed25519
+ *  (used to map SHA512 output to a scalar without bias). */
+SECP256K1_API void secp256k1_bls_scalar_reduce64(
+    secp256k1_bls_scalar *r,
+    const unsigned char *le64
+) SECP256K1_ARG_NONNULL(1) SECP256K1_ARG_NONNULL(2);
+
 /** Serialize a scalar to 32-byte big-endian. */
 SECP256K1_API void secp256k1_bls_scalar_get_b32(
     unsigned char *be32,

@@ -49,6 +49,15 @@ int secp256k1_bls_scalar_set_b32(secp256k1_bls_scalar *r, const unsigned char *b
     return 1;
 }
 
+void secp256k1_bls_scalar_reduce64(secp256k1_bls_scalar *r, const unsigned char *le64) {
+    blst_scalar sc;
+    VERIFY_CHECK(r != NULL);
+    VERIFY_CHECK(le64 != NULL);
+    (void)blst_scalar_from_le_bytes(&sc, le64, 64);   /* full reduction mod r; returns 0 only for a zero result */
+    blst_fr_from_scalar(bls_fr(r), &sc);
+    memset(&sc, 0, sizeof(sc));
+}
+
 void secp256k1_bls_scalar_get_b32(unsigned char *be32, const secp256k1_bls_scalar *a) {
     blst_scalar sc;
     VERIFY_CHECK(be32 != NULL);
